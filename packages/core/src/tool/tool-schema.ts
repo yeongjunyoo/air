@@ -70,6 +70,28 @@ function isZodSchema(value: any): boolean {
 
 /** Zod 스키마에서 JSON Schema를 추출한다 (v3 + v4 호환) */
 function zodToJsonSchemaProperty(schema: any): Record<string, any> {
+  const prop = zodTypeToJsonSchema(schema);
+  // .describe()가 optional/default/refine 같은 래퍼 쪽에 붙어도 설명을 살린다
+  const description = schema?._def?.description;
+  return description ? { ...prop, description } : prop;
+}
+
+/** JSON Schema에 null을 허용한다 (Zod .nullable()) */
+function withNull(prop: Record<string, any>): Record<string, any> {
+  if (typeof prop.type === 'string') {
+    return {
+      ...prop,
+      type: [prop.type, 'null'],
+      ...(Array.isArray(prop.enum) ? { enum: [...prop.enum, null] } : {}),
+    };
+  }
+  // {}는 이미 null을 허용한다
+  if (Object.keys(prop).length === 0) return prop;
+  return { anyOf: [prop, { type: 'null' }] };
+}
+
+/** Zod 스키마의 타입 정보를 JSON Schema로 옮긴다 */
+function zodTypeToJsonSchema(schema: any): Record<string, any> {
   // Zod v4: ~standard.type으로 타입 정보 접근
   if ('~standard' in schema) {
     const std = schema['~standard'];
@@ -88,7 +110,7 @@ function zodToJsonSchemaProperty(schema: any): Record<string, any> {
     if (typeName === 'ZodString') return { type: 'string', ...(def.description ? { description: def.description } : {}) };
     if (typeName === 'ZodNumber') return { type: 'number', ...(def.description ? { description: def.description } : {}) };
     if (typeName === 'ZodBoolean') return { type: 'boolean', ...(def.description ? { description: def.description } : {}) };
-    if (typeName === 'ZodArray') return { type: 'array' };
+    if (typeName === 'ZodArray') return { type: 'array', items: zodToJsonSchemaProperty(def.type) };
     if (typeName === 'ZodObject') {
       // 중첩 object — shape에서 재귀 추출
       const shape = def.shape?.();
@@ -109,6 +131,14 @@ function zodToJsonSchemaProperty(schema: any): Record<string, any> {
     if (typeName === 'ZodDefault') {
       const inner = zodToJsonSchemaProperty(def.innerType);
       return { ...inner, default: def.defaultValue() };
+    }
+    // .nullable() — 안쪽 타입 + null
+    if (typeName === 'ZodNullable') {
+      return withNull(zodToJsonSchemaProperty(def.innerType));
+    }
+    // .refine() / .transform() / .superRefine() / z.preprocess() — 안쪽 스키마의 타입을 따른다
+    if (typeName === 'ZodEffects') {
+      return zodToJsonSchemaProperty(def.schema);
     }
     if (typeName === 'ZodEnum') {
       return { type: 'string', enum: def.values };
